@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dr. Strange Magic Shield | Hand Tracking</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        
+        /* UI Overlay */
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column;
+            align-items: center; justify-content: center;
+            z-index: 10;
+            background: radial-gradient(circle, rgba(0,0,0,0.4) 0%, rgba(0,0,0,0.9) 100%);
+            transition: opacity 0.5s ease;
+        }
+
+        h1 {
+            color: #ffaa00;
+            text-transform: uppercase;
+            letter-spacing: 4px;
+            font-size: 2rem;
+            text-shadow: 0 0 20px #ff6600;
+            margin-bottom: 2rem;
+        }
+
+        #start-btn {
+            background: transparent;
+            color: #ffaa00;
+            border: 2px solid #ffaa00;
+            padding: 15px 40px;
+            font-size: 1.2rem;
+            cursor: pointer;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            box-shadow: 0 0 15px #ff6600, inset 0 0 10px #ff6600;
+            transition: all 0.3s;
+            position: relative;
+            overflow: hidden;
+        }
+
+        #start-btn:hover {
+            background: #ffaa00;
+            color: #000;
+            box-shadow: 0 0 40px #ff6600;
+        }
+
+        #status {
+            margin-top: 20px;
+            color: #ccc;
+            font-size: 0.9rem;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+
+        /* Video element hidden, used for processing */
+        #input-video {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror effect */
+            z-index: 1;
+            opacity: 0; /* Hide video, we only show the 3D canvas */
+            pointer-events: none;
+        }
+
+        #output-canvas {
+            position: absolute;
+            top: 0; left: 0;
+            z-index: 2;
+        }
+        
+        .hud-overlay {
+            position: absolute;
+            bottom: 20px; right: 20px;
+            color: #ffaa00;
+            font-family: monospace;
+            font-size: 12px;
+            z-index: 5;
+            pointer-events: none;
+            text-align: right;
+            opacity: 0.7;
+        }
+    </style>
+    
+    <!-- Import Maps for Three.js -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+    
+    <!-- MediaPipe Scripts -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer">
+        <h1>Sanctum Terminal</h1>
+        <button id="start-btn">Open Eye of Agamotto</button>
+        <div id="status">Summoning Eldritch constructs...</div>
+    </div>
+
+    <div class="hud-overlay">
+        SYS.TRACKING: <span id="track-status">OFFLINE</span><br>
+        ENERGY.SIG: NORMAL
+    </div>
+
+    <!-- MediaPipe Input -->
+    <video id="input-video" playsinline></video>
+    
+    <!-- Three.js Output -->
+    <canvas id="output-canvas"></canvas>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        // --- Configuration ---
+        const CORE_COLOR = 0xffaa00; // Dr Strange Orange
+        const BLOOM_PARAMS = { threshold: 0, strength: 2.5, radius: 0.5 };
+
+        // --- Global Variables ---
+        let scene, camera, renderer, composer;
+        let magicShieldGroup;
+        let isTracking = false;
+        let targetPosition = new THREE.Vector3(0, 0, 0);
+        
+        // --- 1. Texture Generation (Procedural Runes) ---
+        // Generates a rune texture on the fly so we don't need external image files
+        function createRuneTexture(type = 'complex') {
+            const canvas = document.createElement('canvas');
+            canvas.width = 1024;
+            canvas.height = 1024;
+            const ctx = canvas.getContext('2d');
+            const w = 1024, h = 1024;
+            const cx = w/2, cy = h/2;
+
+            ctx.strokeStyle = '#ffffff';
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = '#ffffff';
+            ctx.lineCap = 'round';
+
+            if (type === 'complex') {
+                // Main Ring with Squares
+                ctx.lineWidth = 15;
+                ctx.beginPath();
+                ctx.arc(cx, cy, 400, 0, Math.PI * 2);
+                ctx.stroke();
+
+                // Squares inside
+                ctx.lineWidth = 10;
+                for(let i=0; i<4; i++) {
+                    ctx.save();
+                    ctx.translate(cx, cy);
+                    ctx.rotate((Math.PI/4) * i);
+                    ctx.strokeRect(-280, -280, 560, 560);
+                    ctx.restore();
+                }
+                
+                // Runes/Text
+                ctx.font = '50px monospace';
+                ctx.fillStyle = '#ffffff';
+                ctx.textAlign = 'center';
+                for(let i=0; i<12; i++) {
+                    ctx.save();
+                    ctx.translate(cx, cy);
+                    ctx.rotate((Math.PI*2/12) * i);
+                    ctx.translate(0, -440);
+                    ctx.fillText(String.fromCharCode(0x30A0 + i + Math.floor(Math.random()*50)), 0, 0); // Katakana as pseudo-runes
+                    ctx.restore();
+                }
+            } else if (type === 'inner') {
+                // Mandala pattern
+                ctx.lineWidth = 8;
+                for(let i=0; i<8; i++) {
+                    ctx.save();
+                    ctx.translate(cx, cy);
+                    ctx.rotate((Math.PI*2/8) * i);
+                    ctx.beginPath();
+                    ctx.moveTo(0, -100);
+                    ctx.lineTo(50, 0);
+                    ctx.lineTo(0, 100);
+                    ctx.lineTo(-50, 0);
+                    ctx.closePath();
+                    ctx.stroke();
+                    ctx.restore();
+                }
+                ctx.beginPath();
+                ctx.arc(cx, cy, 180, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.anisotropy = 16;
+            return texture;
+        }
+
+        // --- 2. Three.js Setup ---
+        function initThree() {
+            const canvas = document.getElementById('output-canvas');
+            renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+            scene = new THREE.Scene();
+            
+            // Camera setup
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.z = 5;
+
+            // Post-Processing (Bloom for the magic glow)
+            const renderScene = new RenderPass(scene, camera);
+            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = BLOOM_PARAMS.threshold;
+            bloomPass.strength = BLOOM_PARAMS.strength;
+            bloomPass.radius = BLOOM_PARAMS.radius;
+
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            createMagicShield();
+            
+            window.addEventListener('resize', onWindowResize);
+            animate();
+        }
+
+        // --- 3. Build the Magic Shield ---
+        function createMagicShield() {
+            magicShieldGroup = new THREE.Group();
+            
+            const materialBase = {
+                transparent: true,
+                side: THREE.DoubleSide,
+                depthWrite: false, // Important for glowing transparency
+                blending: THREE.AdditiveBlending,
+                color: CORE_COLOR
+            };
+
+            // Outer Ring (Complex)
+            const geomOuter = new THREE.PlaneGeometry(4, 4);
+            const matOuter = new THREE.MeshBasicMaterial({ 
+                ...materialBase, 
+                map: createRuneTexture('complex')
+            });
+            const outerMesh = new THREE.Mesh(geomOuter, matOuter);
+            outerMesh.userData = { rotSpeed: 0.005 }; // Custom data for animation
+            magicShieldGroup.add(outerMesh);
+
+            // Inner Ring (Mandala)
+            const geomInner = new THREE.PlaneGeometry(2.5, 2.5);
+            const matInner = new THREE.MeshBasicMaterial({ 
+                ...materialBase, 
+                map: createRuneTexture('inner'),
+                opacity: 0.8
+            });
+            const innerMesh = new THREE.Mesh(geomInner, matInner);
+            innerMesh.userData = { rotSpeed: -0.01 };
+            innerMesh.position.z = 0.05; // Slight offset to prevent z-fighting
+            magicShieldGroup.add(innerMesh);
+
+            // Core Energy
+            const geomCore = new THREE.RingGeometry(0.1, 0.15, 32);
+            const matCore = new THREE.MeshBasicMaterial({ color: 0xffffff, ...materialBase });
+            const coreMesh = new THREE.Mesh(geomCore, matCore);
+            magicShieldGroup.add(coreMesh);
+
+            scene.add(magicShieldGroup);
+            
+            // Start hidden
+            magicShieldGroup.visible = false;
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- 4. Animation Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (magicShieldGroup.visible) {
+                // Lerp position for smoothness
+                magicShieldGroup.position.lerp(targetPosition, 0.1);
+                
+                // Gentle swaying when stationary
+                magicShieldGroup.rotation.x = THREE.MathUtils.lerp(magicShieldGroup.rotation.x, (targetPosition.y * 0.2), 0.1);
+                magicShieldGroup.rotation.y = THREE.MathUtils.lerp(magicShieldGroup.rotation.y, -(targetPosition.x * 0.2), 0.1);
+
+                // Rotate rings
+                magicShieldGroup.children.forEach(mesh => {
+                    if (mesh.userData.rotSpeed) {
+                        mesh.rotation.z -= mesh.userData.rotSpeed;
+                    }
+                });
+            }
+
+            composer.render();
+        }
+
+        // --- 5. MediaPipe Hand Tracking ---
+        function onResults(results) {
+            const trackStatus = document.getElementById('track-status');
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                isTracking = true;
+                trackStatus.innerHTML = "ACTIVE";
+                trackStatus.style.color = "#00ff00";
+
+                // Get first hand
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // Position logic: Map normalized coordinates (0-1) to Three.js world coordinates
+                // Palm center is roughly landmark 9
+                const x = landmarks[9].x; 
+                const y = landmarks[9].y;
+
+                // MediaPipe is mirrored horizontally compared to Three.js usually
+                // Screen coordinates: -1 to 1
+                const vector = new THREE.Vector3(
+                    (1 - x) * 2 - 1, // Flip X because webcam is mirrored
+                    -(y * 2 - 1),    // Flip Y
+                    0.5              // Unproject depth
+                );
+
+                vector.unproject(camera);
+                
+                const dir = vector.sub(camera.position).normalize();
+                const distance = -camera.position.z / dir.z; // Project to z=0 plane
+                const pos = camera.position.clone().add(dir.multiplyScalar(distance));
+                
+                targetPosition.copy(pos);
+                magicShieldGroup.visible = true;
+
+                // Scale based on hand openness? (Optional visual flair)
+                // Just keeping constant size for stability
+                
+            } else {
+                isTracking = false;
+                trackStatus.innerHTML = "SEARCHING...";
+                trackStatus.style.color = "#ffaa00";
+                // Optionally hide shield or let it drift to center
+                magicShieldGroup.visible = false;
+            }
+        }
+
+        async function initCamera() {
+            const videoElement = document.getElementById('input-video');
+            const statusDiv = document.getElementById('status');
+            
+            statusDiv.style.opacity = 1;
+            statusDiv.innerText = "Initializing Neural Interface...";
+
+            const hands = new Hands({locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }});
+
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.7,
+                minTrackingConfidence: 0.7
+            });
+
+            hands.onResults(onResults);
+
+            statusDiv.innerText = "Requesting Camera Access...";
+
+            const cameraUtils = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: 1280,
+                height: 720
+            });
+
+            try {
+                await cameraUtils.start();
+                document.getElementById('ui-layer').style.opacity = 0;
+                setTimeout(() => {
+                    document.getElementById('ui-layer').style.display = 'none';
+                }, 500);
+            } catch (err) {
+                console.error(err);
+                statusDiv.innerText = "Error: Camera Access Denied.";
+                statusDiv.style.color = "red";
+            }
+        }
+
+        // --- Initialization ---
+        document.getElementById('start-btn').addEventListener('click', () => {
+            initThree();
+            initCamera();
+        });
+
+    </script>
+</body>
+</html>
